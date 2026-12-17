@@ -1,7 +1,7 @@
 "use client";
 
 import {FormEvent,useEffect,useMemo,useState} from "react";
-import {captureLeadAttribution} from "@/lib/lead-attribution";
+import {hasPurpose} from "./Privacy";
 
 type Form={service:string;name:string;phone:string;email:string;city:string;propertyType:string;urgency:string;situation:string;details:string};
 type Phase="quick"|"choice"|"details"|"done";
@@ -25,6 +25,8 @@ function stageQuestion(service:string){
 }
 
 export function LeadQuiz({preset}:{preset?:string}) {
+  const [consent,setConsent]=useState(false);
+  const [proof,setProof]=useState("");
   const [open,setOpen]=useState(false);
   const [phase,setPhase]=useState<Phase>("quick");
   const [quickStep,setQuickStep]=useState(preset?2:1);
@@ -35,9 +37,9 @@ export function LeadQuiz({preset}:{preset?:string}) {
   const [form,setForm]=useState<Form>({...initial,service:preset||""});
   const question=useMemo(()=>stageQuestion(form.service),[form.service]);
   const set=(key:keyof Form,value:string)=>setForm(current=>({...current,[key]:value}));
-  const close=()=>setOpen(false);
+  const close=()=>{setOpen(false);setConsent(false)};
   const launch=()=>{setOpen(true);setError("");};
-  useEffect(()=>{captureLeadAttribution();},[]);
+  useEffect(()=>{try{sessionStorage.removeItem("fr_marketing_attribution_v1")}catch{}},[]);
   useEffect(()=>{
     const onClick=(event:MouseEvent)=>{
       const target=event.target;
@@ -64,9 +66,9 @@ export function LeadQuiz({preset}:{preset?:string}) {
     return ()=>{document.body.style.overflow=original;window.removeEventListener("keydown",onKey);};
   },[open]);
 
-  const quickCanContinue=quickStep===1?Boolean(form.service):Boolean(form.name&&form.phone);
+  const quickCanContinue=quickStep===1?Boolean(form.service):Boolean(form.name&&form.phone&&consent);
   const detailCanContinue=detailStep===1?Boolean(form.situation):detailStep===2?Boolean(form.propertyType):Boolean(form.urgency);
-  const whatsappText=`Olá, sou ${form.name}. Preciso de ${form.service}${form.city?` em ${form.city}`:""}. ${form.situation?`Situação: ${form.situation}.`:""}`;
+  const whatsappText="Olá, solicitei atendimento à FR e gostaria de conversar."; 
 
   async function captureInitial(event:FormEvent){
     event.preventDefault();
@@ -74,10 +76,10 @@ export function LeadQuiz({preset}:{preset?:string}) {
     if(quickStep===1){setQuickStep(2);return;}
     setLoading(true);setError("");
     try{
-      const response=await fetch("/api/leads",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({service:form.service,name:form.name,phone:form.phone,email:form.email,city:form.city,attribution:captureLeadAttribution()})});
+      const response=await fetch("/api/leads",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({service:form.service,name:form.name,phone:form.phone,email:form.email,city:form.city,consent,analytics:hasPurpose("analytics"),attribution:hasPurpose("analytics")?Object.fromEntries(Array.from(new URLSearchParams(location.search)).filter(([key])=>/^utm_(source|campaign|medium)$/.test(key))):{}})});
       const body=await response.json();
       if(!response.ok) throw new Error(body.error||"Não foi possível enviar seus dados.");
-      if(!body?.lead?.id) throw new Error("Não foi possível confirmar o cadastro. Tente novamente.");setLeadId(String(body.lead.id));setPhase("choice");
+      if(!body?.lead?.id) throw new Error("Não foi possível confirmar o cadastro. Tente novamente.");setProof(body.proof);setLeadId(String(body.lead.id));setPhase("choice");
     }catch(reason){setError(reason instanceof Error?reason.message:"Tente novamente em instantes.");}
     finally{setLoading(false);}
   }
@@ -90,7 +92,7 @@ export function LeadQuiz({preset}:{preset?:string}) {
     setLoading(true);setError("");
     const details=[form.situation&&`Situação: ${form.situation}.`,form.details].filter(Boolean).join(" ");
     try{
-      const response=await fetch("/api/leads",{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:leadId,email:form.email,city:form.city,propertyType:form.propertyType,urgency:form.urgency,details})});
+      const response=await fetch("/api/leads",{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:leadId,proof,email:form.email,city:form.city,propertyType:form.propertyType,urgency:form.urgency,details})});
       const body=await response.json();
       if(!response.ok) throw new Error(body.error||"Não foi possível complementar agora.");
       setPhase("done");
@@ -98,7 +100,7 @@ export function LeadQuiz({preset}:{preset?:string}) {
     finally{setLoading(false);}
   }
 
-  const restart=()=>{setForm({...initial,service:preset||""});setPhase("quick");setQuickStep(preset?2:1);setDetailStep(1);setLeadId(null);setError("");};
+  const restart=()=>{setConsent(false);setProof("");setForm({...initial,service:preset||""});setPhase("quick");setQuickStep(preset?2:1);setDetailStep(1);setLeadId(null);setError("");};
 
   return <>
     <div className="quizLauncher"><div><span className="launcherIndex">01 — 02</span><h3>Comece com o essencial.</h3><p>Em menos de um minuto, a FR recebe os dados para orientar o seu caso. Depois, você decide se quer detalhar mais.</p></div><button type="button" className="primary" onClick={launch}>Iniciar diagnóstico <span>→</span></button></div>
@@ -109,6 +111,10 @@ export function LeadQuiz({preset}:{preset?:string}) {
         {phase==="quick"&&<form className="leadForm" onSubmit={captureInitial}><div className="leadProgress"><span>Etapa 1 de 2</span><i><em style={{width:`${quickStep===1?48:100}%`}}/></i></div>
           {quickStep===1&&<><p className="quizKicker">Para começar</p><h1 id="lead-title">Qual serviço você quer resolver?</h1><p className="leadHelper">Escolha a opção que mais se aproxima. A gente cuida do direcionamento técnico.</p><div className="solutionChoices">{solutions.map(item=><button type="button" key={item.value} className={form.service===item.value?"selected":""} onClick={()=>set("service",item.value)}><b>{item.label}</b><span>{item.copy}</span><i>→</i></button>)}</div></>}
           {quickStep===2&&<><p className="quizKicker">O essencial para te encontrar</p><h1 id="lead-title">Para quem a FR deve retornar?</h1><p className="leadHelper">Seu pedido entra no painel agora. Os demais dados podem ficar para depois.</p><div className="leadFields"><label>Seu nome<input autoFocus placeholder="Como podemos chamar você?" value={form.name} onChange={event=>set("name",event.target.value)}/></label><label>WhatsApp com DDD<input inputMode="tel" placeholder="(00) 00000-0000" value={form.phone} onChange={event=>set("phone",event.target.value)}/></label><label>Em qual cidade fica o imóvel? <small>opcional nesta etapa</small><input placeholder="Cidade e estado" value={form.city} onChange={event=>set("city",event.target.value)}/></label></div></>}
+          {quickStep===2&&<label style={{display:"flex",gap:10,alignItems:"flex-start",fontSize:14,lineHeight:1.5}}>
+            <input required type="checkbox" checked={consent} onChange={e=>setConsent(e.currentTarget.checked)} style={{width:19,height:19,flexShrink:0}}/>
+            <span>Autorizo a FR a usar estes dados para responder à minha solicitação por WhatsApp ou telefone. <a href="/privacidade.html" target="_blank" rel="noopener noreferrer">Privacidade e direitos</a></span>
+          </label>}
           {error&&<p className="leadError">{error}</p>}<div className="leadActions">{quickStep===2&&<button type="button" className="back" onClick={()=>setQuickStep(1)}>Voltar</button>}<button className="primary" disabled={!quickCanContinue||loading}>{loading?"Enviando…":quickStep===1?"Continuar":"Enviar solicitação"}<span>→</span></button></div>
         </form>}
         {phase==="choice"&&<div className="leadResult"><span className="resultMark">✓</span><p className="quizKicker">Captação concluída</p><h1 id="lead-title">Pronto, {form.name.split(" ")[0]||"sua solicitação"} já chegou à FR.</h1><p>Quer responder algumas perguntas opcionais? Elas ajudam a equipe a retornar já entendendo o seu cenário.</p><button type="button" className="primary" onClick={()=>setPhase("details")}>Quero detalhar meu caso <span>→</span></button><a className="modalWhatsApp" href={`https://wa.me/${wa}?text=${encodeURIComponent(whatsappText)}`} target="_blank" rel="noreferrer">Ou falar pelo WhatsApp agora <span>↗</span></a><button type="button" className="skipButton" onClick={()=>setPhase("done")}>Prefiro deixar para depois</button></div>}

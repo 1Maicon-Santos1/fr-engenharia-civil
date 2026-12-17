@@ -1,3 +1,4 @@
+import { PrivacyPreferences } from "@/components/Privacy";
 import type { Metadata } from "next";
 import "./styles.css";
 
@@ -8,5 +9,5 @@ export const metadata: Metadata = {
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
-  return <html lang="pt-BR"><body>{children}</body></html>;
+  return <html lang="pt-BR"><body>{children}<PrivacyPreferences /></body></html>;
 }
